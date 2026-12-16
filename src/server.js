@@ -92,7 +92,14 @@ export function createMesh({ config, store, fetchImpl = fetch }) {
       }
 
       if (req.method === 'POST' && url.pathname === '/v1/chat/completions') {
-        const raw = await readBody(req);
+        let raw;
+        try {
+          raw = await readBody(req);
+        } catch (err) {
+          return json(res, 413, {
+            error: { message: `mesh: ${String(err?.message || err)}`, type: 'invalid_request_error' },
+          });
+        }
         let body;
         try {
           body = JSON.parse(raw);
@@ -106,8 +113,17 @@ export function createMesh({ config, store, fetchImpl = fetch }) {
           req.headers['x-mesh-agent'] ||
           (typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null);
 
+        // Per-provider rate limiting: skip providers that hit their limit in the last 60s.
+        const counts = store.providerUsageSince(Date.now() - 60000);
+        const limited = new Set(
+          config.providers
+            .filter((p) => p.rateLimitPerMin > 0 && (counts.get(p.name) || 0) >= p.rateLimitPerMin)
+            .map((p) => p.name)
+        );
+        const eligible = config.providers.filter((p) => !limited.has(p.name));
+
         const candidates = selectCandidates({
-          providers: config.providers,
+          providers: eligible,
           health: store.latestHealth(),
           model: body.model || 'auto',
           policy: config.policy,
@@ -116,6 +132,11 @@ export function createMesh({ config, store, fetchImpl = fetch }) {
         });
 
         if (candidates.length === 0) {
+          if (eligible.length === 0 && limited.size > 0) {
+            return json(res, 429, {
+              error: { message: 'mesh: every matching provider is rate limited', type: 'rate_limit_error' },
+            });
+          }
           return json(res, 404, {
             error: {
               message: `mesh: no provider can serve model "${body.model || 'auto'}"`,
@@ -130,6 +151,7 @@ export function createMesh({ config, store, fetchImpl = fetch }) {
           clientRes: res,
           timeoutMs: config.requestTimeoutMs,
           logUsage: store.recordUsage,
+          recordHealth: store.recordHealth,
           fetchImpl,
         });
 

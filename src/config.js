@@ -39,6 +39,7 @@ export function loadConfig(path = process.env.MESH_CONFIG || DEFAULT_CONFIG_PATH
         context: (p.capabilities && p.capabilities.context) || 0,
       },
       cost: typeof p.cost === 'number' ? p.cost : 1,
+      rateLimitPerMin: Number(p.rateLimitPerMin) > 0 ? Number(p.rateLimitPerMin) : 0,
       order: i,
     };
   });
@@ -54,7 +55,9 @@ export function loadConfig(path = process.env.MESH_CONFIG || DEFAULT_CONFIG_PATH
   return {
     host: raw.host || '127.0.0.1',
     port: Number(raw.port) || 8080,
-    key: resolveSecret(raw.key) ?? resolveSecret('env:MESH_KEY') ?? null,
+    // An explicit key in the config wins, including "none" / "" (open proxy).
+    // Only fall back to MESH_KEY when the config has no key field at all.
+    key: raw.key !== undefined && raw.key !== null ? resolveSecret(raw.key) : resolveSecret('env:MESH_KEY'),
     policy,
     probeIntervalMs: Number(raw.probeIntervalMs) || 30000,
     requestTimeoutMs: Number(raw.requestTimeoutMs) || 120000,

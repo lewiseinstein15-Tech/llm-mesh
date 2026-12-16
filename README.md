@@ -63,11 +63,14 @@ Point your agents at it by setting their OpenAI-compatible base URL to `http://l
       "apiKey": "env:GROQ_API_KEY",   // "none" for keyless providers
       "models": ["llama-3.3-70b-versatile"],
       "capabilities": { "tools": true, "context": 128000 },
-      "cost": 0
+      "cost": 0,
+      "rateLimitPerMin": 0            // optional: skip the provider after N requests in 60s (0 = unlimited)
     }
   ]
 }
 ```
+
+A provider that fails before any output is marked down at once, so the router sinks it until the next successful probe (circuit breaker cooldown).
 
 **Model routing:** `"model": "auto"` picks by policy and health. `"model": "gemini-3.8-flash"` picks any provider advertising it. `"model": "groq/llama-3.3-70b-versatile"` pins a specific provider.
 
@@ -94,7 +97,8 @@ npm test        # node:test, uses mock upstreams — no keys, no network
 
 - **✅ Milestone 1** — OpenAI-compatible facade, key check, streaming pass-through, SQLite store, usage log.
 - **✅ Milestone 2 (core)** — prober, health-first routing, capability filter, pre-token failover.
-- **⬜ Milestone 2 (rest)** — mid-stream restart with output stitching, per-provider rate limiting, circuit breaker cooldowns.
+- **✅ Milestone 2 (rest)** — per-provider rate limiting, circuit breaker cooldowns.
+- **⬜ Mid-stream restart with output stitching** — not planned while the no-rewind rule stands (restarting after tokens would duplicate text).
 - **⬜ Milestone 3** — accounts, quotas, spend caps, usage dashboard (only if this ever gets sold).
 - **⬜ Anthropic adapter** — non-OpenAI wire format translation.
 

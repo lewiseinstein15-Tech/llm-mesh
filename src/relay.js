@@ -4,7 +4,9 @@
 // event and end, because silently restarting would duplicate text.
 
 export function buildUpstreamBody(body, model) {
-  const out = { ...body, model };
+  // `agent` is mesh metadata for the usage log; never forward it upstream.
+  const { agent: _agent, ...rest } = body;
+  const out = { ...rest, model };
   if (body.stream) out.stream_options = { include_usage: true };
   return out;
 }
@@ -35,10 +37,21 @@ export async function relay({
   clientRes,
   timeoutMs = 120000,
   logUsage = () => {},
+  recordHealth = () => {},
   fetchImpl = fetch,
 }) {
   const stream = Boolean(body.stream);
   const attempts = [];
+
+  // A pre-output failure cools the provider down: the router sees it as down
+  // until the prober confirms it is healthy again.
+  const markDown = (provider, note) => {
+    try {
+      recordHealth({ provider: provider.name, ok: false, latencyMs: null, note });
+    } catch {
+      /* health logging must never break the request */
+    }
+  };
 
   for (const candidate of candidates) {
     const { provider, model } = candidate;
@@ -50,13 +63,21 @@ export async function relay({
     try {
       res = await callProvider({ provider, model, body, signal: controller.signal, fetchImpl });
     } catch (err) {
-      attempts.push({ provider: provider.name, error: String(err?.message || err) });
+      const error = String(err?.message || err);
+      attempts.push({ provider: provider.name, error });
+      markDown(provider, error);
       clearTimeout(timer);
       continue;
     }
 
     if (!res.ok) {
       attempts.push({ provider: provider.name, status: res.status });
+      markDown(provider, `HTTP ${res.status}`);
+      try {
+        await res.arrayBuffer();
+      } catch {
+        /* release the socket */
+      }
       clearTimeout(timer);
       continue;
     }
@@ -76,6 +97,7 @@ export async function relay({
         json = JSON.parse(text);
       } catch {
         attempts.push({ provider: provider.name, error: 'provider returned non-JSON body' });
+        markDown(provider, 'provider returned non-JSON body');
         continue;
       }
       logUsage({
@@ -137,6 +159,7 @@ export async function relay({
       clearTimeout(timer);
     }
 
+    if (streamError) markDown(provider, String(streamError?.message || streamError));
     if (buffer.trim()) clientRes.write(`data: ${buffer.trim()}\n\n`);
 
     logUsage({
@@ -144,7 +167,7 @@ export async function relay({
       model,
       agent: body.agent,
       tokensIn: usage?.prompt_tokens ?? null,
-      tokensOut: usage?.completion_tokens ?? (contentChars ? estimateTokens(`x`.repeat(contentChars)) : null),
+      tokensOut: usage?.completion_tokens ?? (contentChars ? Math.ceil(contentChars / 4) : null),
       exact: Boolean(usage),
       latencyMs: Date.now() - startedAt,
       status: res.status,
@@ -152,7 +175,8 @@ export async function relay({
       attempts: attempts.length + 1,
     });
 
-    if (streamError && contentChars === 0 && candidate !== candidates[candidates.length - 1]) {
+    const clientGone = Boolean(clientRes.destroyed || clientRes.writableEnded);
+    if (streamError && contentChars === 0 && !clientGone && candidate !== candidates[candidates.length - 1]) {
       // Nothing reached the client — safe to try the next candidate on the
       // same open response stream.
       attempts.push({ provider: provider.name, error: String(streamError?.message || streamError) });

@@ -73,14 +73,24 @@ export function openStore(file = ':memory:') {
     },
 
     recentUsage(limit = 50) {
+      const n = Math.trunc(Number(limit));
+      const clamp = Number.isFinite(n) ? Math.min(Math.max(n, 1), 500) : 50;
       return db
         .prepare(
           `SELECT ts, provider, model, agent, tokens_in AS tokensIn, tokens_out AS tokensOut,
                   exact, latency_ms AS latencyMs, status, failed, attempts
              FROM usage ORDER BY id DESC LIMIT ?`
         )
-        .all(limit)
+        .all(clamp)
         .map((r) => ({ ...r, exact: r.exact === 1, failed: r.failed === 1, ts: Number(r.ts) }));
+    },
+
+    // Request count per provider since a timestamp: Map<name, count>.
+    providerUsageSince(sinceTs) {
+      const rows = db
+        .prepare('SELECT provider, COUNT(*) AS n FROM usage WHERE ts >= ? GROUP BY provider')
+        .all(sinceTs);
+      return new Map(rows.map((r) => [r.provider, Number(r.n)]));
     },
 
     close() {
